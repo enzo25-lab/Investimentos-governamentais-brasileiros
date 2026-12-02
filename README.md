@@ -355,3 +355,190 @@ O relatório `AUDITORIA_PIPELINE_UNIFICADO_INVESTIMENTOS_MUNICIPAIS_2021.xlsx` c
 
 O código e os dicionários foram examinados estruturalmente, e os manifestos foram extraídos diretamente do arquivo Excel fornecido. **A rotina R unificada ainda não foi executada neste ambiente** (sem R e sem o cache local dos 5.568 municípios); o primeiro teste end-to-end deve ocorrer no RStudio do projeto. Se ocorrer uma divergência, envie o arquivo de auditoria, sem alterar manualmente os dados para forçar a aprovação.
 
+[README.md](https://github.com/user-attachments/files/35755207/README.md)
+# Investimentos estaduais do Brasil — 2021 | Pipeline unificado (MIP-SC)
+
+Repositório de reprodução da base de **despesas orçamentárias classificadas como investimentos (GND 4)** dos governos estaduais e do Distrito Federal em 2021, preparada para a atualização da Matriz Insumo-Produto de Santa Catarina (MIP-SC).
+
+O projeto unifica as operações que determinaram a **planilha de referência** `INVESTIMENTOS_ESTADUAIS_BRASIL_2021_SUBELEMENTOS_COMPLEMENTADOS(2).xlsx`, desenvolvidas ao longo dos Scripts 01 a 26. O novo pipeline foi organizado como uma rotina única, com dicionários versionados, conferências de integridade e exportações reproduzíveis. **A equivalência com a planilha de referência depende de executar o pipeline com as mesmas fontes, versões e caches históricos de 2021.**
+
+> **Status metodológico:** base *consolidada com ressalvas*. Os testes aritméticos internos e a comparação com uma planilha anterior **não são prova de cobertura integral ou de conciliação oficial** das 27 UFs. Há ressalvas para Ceará, Rio Grande do Sul e outras divergências em relação ao RREO.
+
+## 1. Produto esperado
+
+| Característica | Referência |
+|---|---:|
+| Ano | 2021 |
+| Unidades da Federação | 27 |
+| Registros detalhados | 12.555 |
+| Registros provenientes do CE (fonte parcial) | 6.551 |
+| Registros das demais 26 UFs | 6.004 |
+| Colunas na tabela detalhada | 28 |
+| Abas | 5 |
+| Total empenhado (R$) | 75.336.540.785,47 |
+| Total liquidado (R$) | 47.000.815.152,30 |
+| Total pago (R$) | 42.348.736.358,59 |
+
+As cinco abas do Excel são `Investimentos_Detalhados`, `Resumo_UF`, `Resumo_Funcao`, `Resumo_Modalidade` e `Metodologia`. A ordem e o nome das 28 colunas são definidos em `04_Auditoria/Referencias_2021/ESQUEMA_REFERENCIA_2021.csv`.
+
+Os valores acima são **os valores observados na planilha enviada**, e não estimativas independentes do total integral da despesa de investimento dos estados.
+
+## 2. Estrutura do repositório
+
+```text
+Investimento/
+├── 06_Scripts/
+│   └── 00_PIPELINE_UNIFICADO_INVESTIMENTOS_ESTADUAIS_2021.R
+├── 02_Dicionarios/
+│   ├── DICIONARIO_CLASSIFICACOES_ESTADUAIS_2021.csv
+│   └── TRADUTOR_SUBELEMENTOS_ESTADUAIS_2021.csv
+├── 04_Auditoria/
+│   └── Referencias_2021/
+│       ├── CONTROLE_REFERENCIA_UF_2021.csv
+│       ├── CONTROLE_REFERENCIA_FUNCAO_2021.csv
+│       ├── CONTROLE_REFERENCIA_MODALIDADE_2021.csv
+│       ├── CONTROLE_REFERENCIA_NATUREZA_2021.csv
+│       ├── CONTROLE_REFERENCIA_ORGAO_2021.csv
+│       ├── METODOLOGIA_REFERENCIA_2021.csv
+│       └── ESQUEMA_REFERENCIA_2021.csv
+├── README.md
+└── .gitignore
+```
+
+Os arquivos brutos não são incluídos no ZIP nem devem ser versionados automaticamente no GitHub. Eles permanecem no computador em `01_Dados_Brutos`. O CSV parcial de CE deve ser obtido e mantido com a sua origem documentada.
+
+## 3. Pré-requisitos
+
+- R 4.1 ou posterior (usa `|>`), RStudio recomendado.
+- Pacotes R: `dplyr`, `tidyr`, `readr`, `readxl` e `openxlsx`.
+- Pacote `tesouror` **somente** para a coleta opcional de caches não encontrados.
+- Acesso aos **312 caches mensais da MSC** das 26 UFs processadas pela MSC, exceto CE. O formato esperado é `list(dados=<data.frame>, meta=<list>)`, conforme Scripts 08/10.
+- Arquivo `CE_2021_INVESTIMENTOS_RECUPERACAO_PARCIAL.csv`, na raiz `Investimento/`, utilizado nos Scripts 11/18. **Ele é parcial; não foi inventado nem reconstruído pela rotina.**
+
+Instale os pacotes necessários, uma única vez:
+
+```r
+install.packages(c("dplyr", "tidyr", "readr", "readxl", "openxlsx"))
+# Se for utilizar MODO COLETAR:
+install.packages("tesouror")
+```
+
+### Pastas de dados necessárias
+
+```text
+Investimento/
+├── 01_Dados_Brutos/
+│   └── Estaduais_2021/
+│       ├── GND4_11_2021_01.rds
+│       ├── ...
+│       └── GND4_53_2021_12.rds
+└── CE_2021_INVESTIMENTOS_RECUPERACAO_PARCIAL.csv
+```
+
+Os arquivos SC `01_Dados_Brutos/MSC_SC_2021_01.rds` até `_12.rds` também são reconhecidos como alternativa de leitura se o respectivo cache mensal `GND4_42_2021_MM.rds` faltar. **Um arquivo ausente ou inválido de outro estado nunca é tratado como zero.**
+
+## 4. Como executar no RStudio
+
+Extraia o ZIP mantendo a estrutura de subpastas dentro de:
+
+`C:/Users/10766048977/Desktop/Projeto atualização da MIP/R/Investimento`
+
+Execute a partir de qualquer pasta:
+
+```r
+Sys.setenv(MIP_ESTADOS_RAIZ =
+  "C:/Users/10766048977/Desktop/Projeto atualização da MIP/R/Investimento")
+Sys.setenv(MIP_ESTADOS_MODO = "CACHE")
+
+source(file.path(Sys.getenv("MIP_ESTADOS_RAIZ"),
+  "06_Scripts/00_PIPELINE_UNIFICADO_INVESTIMENTOS_ESTADUAIS_2021.R"),
+  encoding = "UTF-8")
+```
+
+**Modos disponíveis:** `CACHE` (padrão, reconstrói a partir dos caches existentes sem API); `COLETAR` (reconsulta via `tesouror` somente caches ausentes/inválidos, preservando os existentes); `PROCESSADO` (modo auxiliar para verificar uma base intermediária já gerada, `03_Dados_Tratados/INVESTIMENTOS_ESTADUAIS_2021_SCRIPT18_CORRIGIDO.csv`, dispensando o processamento mensal). **Somente CACHE/COLETAR efetivamente refazem os estágios contábeis a partir dos dados mensais.** O modo `PROCESSADO` não deve ser descrito como reprodução integral desde a fonte bruta.
+
+Se um cache inválido já existir em disco, o modo `COLETAR` **não o sobrescreve silenciosamente**. Faça uma cópia do original, investigue o problema e somente então substitua ou mova esse arquivo para outra pasta.
+
+## 5. Metodologia resumida
+
+### 5.1 MSC dos demais estados e DF
+
+A rotina lê 12 meses por UF, da MSC Orçamentária do Tesouro Nacional/Siconfi, `MSCC`, classe contábil `6`, `period_change`, com filtro de despesas cuja natureza inicia por `44` (investimentos, GND 4). Usa os movimentos com **crédito positivo e débito negativo** nas contas contábeis do grupo 6.2.2.1.3:
+
+| Estágio | Saldo anual das contas contábeis |
+|---|---|
+| Empenhado | `622130100` + `622130200` + `622130300` + `622130400` + `622130500` + `622130600` + `622130700` |
+| Liquidado | `622130300` + `622130400` + `622130700` |
+| Pago | `622130400` |
+
+Os valores são agrupados por `ano`, `UF`, `poder_orgao`, `funcao`, `subfuncao` e `natureza_despesa`, seguindo a lógica central do Script 10. Mantêm-se as modalidades de transferência, valores negativos e anomalias de classificação para auditoria. **As três colunas são estágios da mesma execução orçamentária e nunca devem ser somadas entre si.** Pagamentos de restos a pagar de exercícios anteriores não são automaticamente abrangidos.
+
+### 5.2 Ceará (CE)
+
+Para CE, a fonte utilizada na referência foi uma exportação **parcial** do portal Ceará Transparente, recuperada de um arquivo anterior. A rotina aplica o filtro de ano e grupo `INVESTIMENTOS` e agrega por secretaria, órgão, função, subfunção, programa, ação, região, natureza textual e fonte de recursos, como no Script 18. Os códigos MSC indisponíveis são deixados em branco.
+
+**A fonte CE não se torna integral porque as 6.551 linhas e seus valores reproduziram a planilha de referência.** O CSV histórico de origem continua obrigatório para reprodução; sem ele, o pipeline bloqueia a publicação.
+
+### 5.3 Dicionários
+
+Os dois CSVs de `02_Dicionarios` foram extraídos **das classificações já presentes no Excel final enviado**, exclusivamente para reproduzir sua nomenclatura. **Não equivalem a validação histórica independente em atos normativos oficiais**. O tradutor dos subelementos usa a chave `UF + natureza_despesa` (código completo), para preservar diferenças de denominação que aparecem na própria referência. Não são imputadas descrições quando não há correspondência.
+
+### 5.4 Auditoria e RREO
+
+O pipeline compara, antes de liberar o arquivo final, as somas e quantidades de registros por **UF, função, modalidade, natureza da despesa e órgão** com os controles derivados do arquivo de referência. As verificações são feitas a centavos, com tolerância agregada de R$ 0,05 para efeitos de aritmética de ponto flutuante.
+
+Quando disponível, o arquivo `03_Dados_Tratados/INVESTIMENTOS_ESTADUAIS_2021_SCRIPT15_CONCILIACAO_RREO.xlsx` permite incluir o confronto histórico com o RREO na auditoria. O Excel analítico **não é alterado para forçar conciliação**. Comparar a MSC com o RREO exige verificar escopo institucional, linhas regulares/intraorçamentárias e competência; diferenças pequenas não certificam conformidade.
+
+Se alguma referência divergir, **a auditoria é gerada e o Excel final não é publicado**. Verifique o relatório antes de modificar qualquer fonte ou código.
+
+## 6. Saídas: nomes e pastas exatos
+
+| Arquivo | Pasta | Uso |
+|---|---|---|
+| `INVESTIMENTOS_ESTADUAIS_BRASIL_2021_SUBELEMENTOS_COMPLEMENTADOS.xlsx` | `05_Resultados_Finais/` | **Excel final a enviar para conferência** |
+| `AUDITORIA_PIPELINE_UNIFICADO_INVESTIMENTOS_ESTADUAIS_2021.xlsx` | `04_Auditoria/` | **Auditoria a enviar para conferência** |
+| `INVESTIMENTOS_ESTADUAIS_BRASIL_2021_DETALHADOS_REPRODUZIDOS.csv` | `05_Resultados_Finais/` | Base analítica CSV |
+| `INVESTIMENTOS_ESTADUAIS_BRASIL_2021_DETALHADOS_REPRODUZIDOS.rds` | `05_Resultados_Finais/` | Objeto R reproduzido |
+
+Todos os caminhos são relativos à pasta-raiz `Investimento` informada na configuração `MIP_ESTADOS_RAIZ`. O Excel é gerado em **estilo neutro** (sem azul ou números negativos em vermelho); a aparência visual não precisa ser idêntica à do arquivo recebido, mas as 5 abas e a sequência das 28 colunas são preservadas.
+
+## 7. Limitações que permanecem
+
+- **CE**: a exportação detalhada é parcial. A base não representa o total exaustivo do estado.
+- **RS**: os Scripts 21–23 examinaram a fonte da CAGE, a MSC e o RREO; persistem diferenças relativas às fases, competência e restos a pagar. O pipeline **não transforma o diagnóstico em ajuste financeiro automático**.
+- **AP, AL, RN, AC**: divergências relevantes com o RREO permanecem pendentes de verificação de abrangência e classificação.
+- **AL**: a ocorrência de natureza `44900299`/elemento `02` continua registrada, sem classificação inventada.
+- **Órgãos/território**: `poder_orgao` da MSC pode ser um código agregado, não uma secretaria específica; a UF indica o governo declarante, não necessariamente o território beneficiado pelo investimento.
+- **Investimento GND 4** não é automaticamente igual à formação bruta de capital fixo e inclui modalidades de transferência.
+- Os testes de reprodução são **testes internos contra uma referência**, não auditoria independente das fontes oficiais.
+
+## 8. Como os Scripts 01–26 foram incorporados
+
+| Fase histórica | Papel no pipeline unificado |
+|---|---|
+| 01–06 | Exploração e testes com SC; o cálculo contábil definitivo substitui os testes preliminares |
+| 07–10 | Teste de extração e coleta nacional; leitura e verificação de caches, cálculo das contas `622130100`–`700` |
+| 11–14 | Integração do CE, seleção das 28 colunas, dicionários, preservação de dados e resumos |
+| 15–16 | Confronto diagnóstico com RREO, sem substituição de valores |
+| 17–20 | Consolidação dos valores, recuperação do detalhamento CE e complementações textuais |
+| 21–23 | Auditoria investigativa RS/CAGE/MSC/RREO — **não incorporada como recálculo de valores**, pois não alterou a base de referência |
+| 24–26 | Controles agregados, restrições metodológicas e recuperação de dimensões CE; substituídos por comparações reprodutíveis |
+
+Em outras palavras, a rotina nova **reproduz a transformação que conduz ao Excel**, não executa novamente cada diagnóstico exploratório histórico. Reexecutar toda a investigação CAGE do RS exigiria os ZIPs originais e um projeto de auditoria adicional.
+
+## 9. Testes e política de publicação
+
+Foram conferidos o esquema do Excel de referência, as 12.555 linhas, os dicionários e os controles exportados. **Este ambiente não dispõe de execução R nem dos 312 caches e CSV CE usados em seu computador; portanto, a execução ponta a ponta ainda precisa ser testada no RStudio.** Não publique o script como validado em produção antes da execução e da conferência dos dois arquivos finais.
+
+Fontes documentadas nos scripts históricos:
+
+- [Siconfi / Tesouro Nacional](https://siconfi.tesouro.gov.br/siconfi/index.jsf)
+- [MTO 2021 — natureza da despesa](https://www1.siop.planejamento.gov.br/mto/doku.php/mto2021:cap4)
+- [Ceará Transparente](https://cearatransparente.ce.gov.br/)
+- [CAGE/RS — despesas do Estado em 2021](https://dados.rs.gov.br/dataset/despesas-do-estado-em-2021)
+
+---
+
+**Projeto MIP-SC — base de investimentos dos estados em 2021.** Reprodução com rastreabilidade e limitações explicitadas.
+
+

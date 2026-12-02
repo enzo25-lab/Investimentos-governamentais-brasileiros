@@ -1,0 +1,522 @@
+# ============================================================================
+# MIP-SC | PIPELINE UNIFICADO | INVESTIMENTOS ESTADUAIS DO BRASIL, 2021
+# Reproducao da planilha INVESTIMENTOS_ESTADUAIS_BRASIL_2021_SUBELEMENTOS_
+# COMPLEMENTADOS.xlsx | versao GitHub 1.0 (2026-12-02)
+# ============================================================================
+# Fontes: SICONFI/MSC MSCC classe 6, period_change (26 UFs) + Ceara
+# Transparente (CSV parcial recuperado, CE). RREO = confronto diagnostico.
+# O pipeline NAO certifica cobertura integral de CE, RS ou demais UFs;
+# NAO corrige totais pelo RREO; NAO imputa natureza/codigos de CE.
+# Entradas-base: 312 caches MSC validados (26 UFs x 12 meses) + CSV CE.
+# Arquivos auxiliares no proprio repositorio: dicionarios e controles 2021.
+# MODOS: CACHE (padrao), COLETAR, PROCESSADO (ver README).
+# ============================================================================
+
+options(scipen = 999)
+RAIZ <- Sys.getenv("MIP_ESTADOS_RAIZ", unset =
+ "C:/Users/10766048977/Desktop/Projeto atualização da MIP/R/Investimento")
+MODO <- toupper(Sys.getenv("MIP_ESTADOS_MODO", unset = "CACHE"))
+EXIGIR_CONFERENCIA_REFERENCIA <- TRUE
+TOLERANCIA_CENTAVOS <- 0.05   # soma de diversas linhas pode acumular erro binario
+ANO <- 2021L
+
+if (!MODO %in% c("CACHE", "COLETAR", "PROCESSADO"))
+ stop("MIP_ESTADOS_MODO deve ser CACHE, COLETAR ou PROCESSADO")
+if (!dir.exists(RAIZ)) stop("Diretorio raiz nao encontrado: ", RAIZ)
+RAIZ <- normalizePath(RAIZ, winslash = "/", mustWork = TRUE)
+
+pacotes <- c("dplyr", "tidyr", "readr", "readxl", "openxlsx")
+if (MODO == "COLETAR") pacotes <- c(pacotes, "tesouror")
+faltantes <- pacotes[!vapply(pacotes, requireNamespace, logical(1), quietly=TRUE)]
+if (length(faltantes)) stop("Instale primeiro: install.packages(c(",
+                          paste(sprintf('"%s"', faltantes), collapse=", "), "))")
+suppressPackageStartupMessages({
+ library(dplyr); library(tidyr); library(readr); library(readxl); library(openxlsx)
+})
+
+DIR_CACHE <- file.path(RAIZ, "01_Dados_Brutos", "Estaduais_2021")
+DIR_DIC <- file.path(RAIZ, "02_Dicionarios")
+DIR_REF <- file.path(RAIZ, "04_Auditoria", "Referencias_2021")
+DIR_AUD <- file.path(RAIZ, "04_Auditoria")
+DIR_OUT <- file.path(RAIZ, "05_Resultados_Finais")
+for (p in c(DIR_AUD, DIR_OUT, DIR_CACHE))
+ dir.create(p, recursive=TRUE, showWarnings=FALSE)
+
+ARQ_FINAL <- file.path(DIR_OUT,
+ "INVESTIMENTOS_ESTADUAIS_BRASIL_2021_SUBELEMENTOS_COMPLEMENTADOS.xlsx")
+ARQ_AUD <- file.path(DIR_AUD,
+ "AUDITORIA_PIPELINE_UNIFICADO_INVESTIMENTOS_ESTADUAIS_2021.xlsx")
+ARQ_CSV <- file.path(DIR_OUT,
+ "INVESTIMENTOS_ESTADUAIS_BRASIL_2021_DETALHADOS_REPRODUZIDOS.csv")
+ARQ_RDS <- file.path(DIR_OUT,
+ "INVESTIMENTOS_ESTADUAIS_BRASIL_2021_DETALHADOS_REPRODUZIDOS.rds")
+ARQ_CE <- file.path(RAIZ, "CE_2021_INVESTIMENTOS_RECUPERACAO_PARCIAL.csv")
+ARQ_INTERMEDIARIO <- file.path(RAIZ, "03_Dados_Tratados",
+ "INVESTIMENTOS_ESTADUAIS_2021_SCRIPT18_CORRIGIDO.csv")
+
+precisa <- c(
+ file.path(DIR_DIC,"DICIONARIO_CLASSIFICACOES_ESTADUAIS_2021.csv"),
+ file.path(DIR_DIC,"TRADUTOR_SUBELEMENTOS_ESTADUAIS_2021.csv"),
+ file.path(DIR_REF,"ESQUEMA_REFERENCIA_2021.csv"),
+ file.path(DIR_REF,"METODOLOGIA_REFERENCIA_2021.csv"),
+ file.path(DIR_REF,paste0("CONTROLE_REFERENCIA_",
+  c("UF","FUNCAO","MODALIDADE","NATUREZA","ORGAO"),"_2021.csv"))
+)
+if (any(!file.exists(precisa))) stop("Arquivos auxiliares faltando:\n",
+ paste(precisa[!file.exists(precisa)],collapse="\n"),
+ "\nExtraia o ZIP completo do GitHub na pasta raiz, preservando as subpastas.")
+ler_csv <- function(p) readr::read_csv(p,
+ col_types=readr::cols(.default=readr::col_character()),
+ show_col_types=FALSE, na=c("", "NA"), locale=readr::locale(encoding="UTF-8"))
+valor_numerico <- function(x,rotulo) {
+ v <- suppressWarnings(as.numeric(as.character(x)))
+ if(anyNA(v) || any(!is.finite(v)))
+  stop("Valor financeiro invalido em ", rotulo, ". Nao substituir NA por zero.")
+ v
+}
+normalizar_codigo <- function(x,largura) {
+ z <- trimws(as.character(x)); z[is.na(x) | z %in% c("", "NA", "NULL", "NaN")] <- NA_character_
+ z <- sub("\\.0+$", "", z)
+ ok <- !is.na(z) & grepl("^[0-9]+$",z)
+ z[ok & nchar(z)<largura] <- sprintf(paste0("%0",largura,"d"),
+  as.integer(z[ok & nchar(z)<largura]))
+ z
+}
+codigo_uf <- data.frame(
+ codigo_uf=c(11L,12L,13L,14L,15L,16L,17L,21L,22L,23L,
+  24L,25L,26L,27L,28L,29L,31L,32L,33L,35L,41L,42L,43L,50L,51L,52L,53L),
+ uf=c("RO","AC","AM","RR","PA","AP","TO","MA","PI","CE",
+  "RN","PB","PE","AL","SE","BA","MG","ES","RJ","SP",
+  "PR","SC","RS","MS","MT","GO","DF"),
+ governo=c("Rondonia","Acre","Amazonas","Roraima","Para","Amapa",
+  "Tocantins","Maranhao","Piaui","Ceara","Rio Grande do Norte",
+  "Paraiba","Pernambuco","Alagoas","Sergipe","Bahia","Minas Gerais",
+  "Espirito Santo","Rio de Janeiro","Sao Paulo","Parana","Santa Catarina",
+  "Rio Grande do Sul","Mato Grosso do Sul","Mato Grosso","Goias",
+  "Distrito Federal"),stringsAsFactors=FALSE)
+stopifnot(nrow(codigo_uf)==27, !anyDuplicated(codigo_uf$uf))
+CODIGOS <- c("622130100","622130200","622130300","622130400",
+             "622130500","622130600","622130700")
+VAL <- c("valor_empenhado","valor_liquidado","valor_pago")
+ESQUEMA <- ler_csv(file.path(DIR_REF,"ESQUEMA_REFERENCIA_2021.csv"))$coluna
+stopifnot(length(ESQUEMA)==28, !anyDuplicated(ESQUEMA), all(VAL %in% ESQUEMA))
+
+# 1. DICIONARIOS: descricao reproduz a REFERENCIA, nao e certificacao oficial.
+DIC <- ler_csv(file.path(DIR_DIC,"DICIONARIO_CLASSIFICACOES_ESTADUAIS_2021.csv"))
+SUB <- ler_csv(file.path(DIR_DIC,"TRADUTOR_SUBELEMENTOS_ESTADUAIS_2021.csv"))
+if (anyDuplicated(paste(DIC$classe,DIC$codigo,sep="|")))
+ stop("Dicionario nacional com chaves repetidas")
+if (anyDuplicated(paste(SUB$uf,SUB$natureza_despesa,sep="|")))
+ stop("Tradutor de subelementos com chaves repetidas")
+traduzir <- function(codigos,classe) {
+ d <- DIC[DIC$classe==classe,,drop=FALSE]
+ unname(setNames(d$descricao,d$codigo)[as.character(codigos)])
+}
+traduzir_sub <- function(ufs,naturezas) {
+ chave <- paste(ufs,naturezas,sep="|")
+ d <- setNames(SUB$descricao_subelemento,
+               paste(SUB$uf,SUB$natureza_despesa,sep="|"))
+ unname(d[chave])
+}
+
+# 2. CACHE MENSAL. MES COM ZERO GND4 PODE SER LEGITIMO, MAS NAO DISPENSA
+#    metadados validos. CE NAO E EXTRAIDO DA MSC NESTA VERSAO.
+controle_meses <- list()
+ler_cache <- function(e,mes) {
+ cod <- as.integer(e$codigo_uf)
+ p <- file.path(DIR_CACHE,sprintf("GND4_%02d_%d_%02d.rds",cod,ANO,mes))
+ x <- if(file.exists(p)) tryCatch(readRDS(p),error=function(e) NULL) else NULL
+ validar <- function(obj) {
+  if(!is.list(obj) || !is.data.frame(obj$dados) || !is.list(obj$meta)) return(FALSE)
+  mm <- obj$meta
+  if(!identical(as.character(mm$ente),as.character(cod)) ||
+     !identical(as.integer(mm$ano),ANO) ||
+     !identical(as.integer(mm$mes),as.integer(mes)) ||
+     !identical(as.character(mm$status),"OK")) return(FALSE)
+  if(is.null(mm$n_original) || length(mm$n_original)!=1L ||
+     is.na(mm$n_original) || mm$n_original <=0 ||
+     is.null(mm$n_invest) || length(mm$n_invest)!=1L ||
+     is.na(mm$n_invest) || mm$n_invest !=nrow(obj$dados)) return(FALSE)
+  if(nrow(obj$dados)) {
+   obrig <- c("natureza_despesa","conta_contabil","natureza_conta",
+             "tipo_valor","valor","poder_orgao","funcao","subfuncao")
+   if(!all(obrig %in% names(obj$dados))) return(FALSE)
+   nat <- normalizar_codigo(obj$dados$natureza_despesa,8L)
+   if(anyNA(nat) || any(substr(nat,1,2)!="44")) return(FALSE)
+  }
+  TRUE
+ }
+ # Compatibilidade com SC anual bruto, quando o cache MSC nao existe.
+ if(!validar(x) && e$uf=="SC") {
+  arquivo_sc <- file.path(RAIZ,"01_Dados_Brutos",
+             sprintf("MSC_SC_2021_%02d.rds",mes))
+  if(file.exists(arquivo_sc)) {
+   sc <- tryCatch(readRDS(arquivo_sc),error=function(e) NULL)
+   if(is.data.frame(sc) && nrow(sc)>0L &&
+      all(c("exercicio","mes_referencia","cod_ibge","natureza_despesa") %in% names(sc)) &&
+      all(as.integer(sc$exercicio)==ANO) &&
+      all(as.integer(sc$mes_referencia)==mes) &&
+      all(as.character(sc$cod_ibge)==as.character(cod))) {
+    nat <- normalizar_codigo(sc$natureza_despesa,8)
+    gnd <- sc[!is.na(nat) & substr(nat,1,2)=="44",,drop=FALSE]
+    gnd$natureza_despesa <- normalizar_codigo(gnd$natureza_despesa,8)
+    x <- list(dados=gnd,meta=list(ente=as.character(cod),ano=ANO,mes=mes,
+       status="OK",n_original=nrow(sc),n_invest=nrow(gnd),
+       origem="MSC_SC_2021_bruta"))
+    if(!validar(x)) x <- NULL
+   }
+  }
+ }
+ if(!validar(x) && MODO=="COLETAR") {
+  message(sprintf("Consultando SICONFI: %s / %02d",e$uf,mes))
+  ultimo_erro <- ""
+  for(tentativa in seq_len(3L)) {
+   res <- tryCatch(tesouror::get_msc_orcamentaria(
+     id_ente=cod,an_referencia=ANO,me_referencia=mes,
+     co_tipo_matriz="MSCC",classe_conta=6,id_tv="period_change",
+     use_cache=FALSE,max_rows=Inf,verbose=FALSE),
+     error=function(er) {ultimo_erro <<- conditionMessage(er); NULL})
+   obrig <- c("exercicio","mes_referencia","cod_ibge","natureza_despesa")
+   if(is.data.frame(res) && nrow(res)>0 && all(obrig %in% names(res)) &&
+      all(as.integer(res$exercicio)==ANO) &&
+      all(as.integer(res$mes_referencia)==mes) &&
+      all(as.character(res$cod_ibge)==as.character(cod))) {
+    n <- normalizar_codigo(res$natureza_despesa,8)
+    g <- res[!is.na(n) & substr(n,1,2)=="44",,drop=FALSE]
+    g$natureza_despesa <- normalizar_codigo(g$natureza_despesa,8)
+    novo <- list(dados=g,meta=list(ente=as.character(cod),uf=e$uf,
+      ano=ANO,mes=mes,status="OK",n_original=nrow(res),n_invest=nrow(g),
+      origem="tesouror",data_coleta=as.character(Sys.time())))
+    if(validar(novo)) {
+     tmp <- paste0(p,".tmp");saveRDS(novo,tmp,compress="xz")
+     if(file.exists(p)) stop("Cache antigo/ilegivel existe; nao substituir automaticamente: ",p)
+     if(!file.rename(tmp,p)) stop("Falha salvando cache: ",p)
+     x <- novo; break
+    }
+   }
+   Sys.sleep(1.2*tentativa)
+  }
+  if(!validar(x)) warning("Falha na consulta ",e$uf,"/",mes,": ",ultimo_erro)
+ }
+ if(!validar(x)) stop("Cache ausente/invalido: ",p,
+ "\nModo CACHE nao consulta a API. Execute no modo COLETAR depois de verificar o cache.")
+ controle_meses[[length(controle_meses)+1L]] <<- data.frame(
+   uf=e$uf,mes=mes,status="OK",registros_msc=as.integer(x$meta$n_original),
+   registros_gnd4=nrow(x$dados),stringsAsFactors=FALSE)
+ x$dados
+}
+
+# 3. RECONSTRUIR AS 26 UFs DIRETAMENTE DOS CACHES MSC (Scripts 08/10).
+reconstruir_estados <- function() {
+ estados <- codigo_uf[codigo_uf$uf!="CE",,drop=FALSE]
+ resultado <- vector("list",nrow(estados))
+ for(i in seq_len(nrow(estados))) {
+  e <- estados[i,,drop=FALSE]
+  message(sprintf("[%02d/26] %s - lendo 12 caches",i,e$uf))
+  meses <- lapply(seq_len(12L),function(m) ler_cache(e,m))
+  bruto <- dplyr::bind_rows(meses)
+  if(nrow(bruto)==0) stop("Sem registros GND4 em 2021: ",e$uf)
+  obrig <- c("conta_contabil","natureza_despesa","natureza_conta",
+    "tipo_valor","valor","poder_orgao","funcao","subfuncao")
+  if(length(setdiff(obrig,names(bruto))))
+   stop(e$uf,": colunas brutas faltantes: ",paste(setdiff(obrig,names(bruto)),collapse=", "))
+  bruto <- bruto |>
+   dplyr::mutate(ano=ANO,uf=as.character(e$uf),
+     codigo_uf=as.character(e$codigo_uf),governo=as.character(e$governo),
+     conta_contabil=normalizar_codigo(conta_contabil,9),
+     natureza_despesa=normalizar_codigo(natureza_despesa,8),
+     funcao=normalizar_codigo(funcao,2),
+     subfuncao=normalizar_codigo(subfuncao,3),
+     poder_orgao=as.character(poder_orgao),
+     valor=valor_numerico(valor,paste("MSC",e$uf)),
+     natureza_conta=as.character(natureza_conta),
+     tipo_valor=as.character(tipo_valor))
+  mov <- bruto |> dplyr::filter(conta_contabil %in% CODIGOS,
+                                 tipo_valor=="period_change")
+  if(!nrow(mov) || anyNA(mov$natureza_conta) ||
+     any(!mov$natureza_conta %in% c("C","D")))
+   stop(e$uf,": contas de execucao ausentes ou natureza C/D invalida")
+  mov <- mov |>
+    dplyr::mutate(valor_assinado=if_else(natureza_conta=="C",valor,-valor))
+  chave <- c("ano","uf","codigo_uf","governo","poder_orgao",
+             "funcao","subfuncao","natureza_despesa")
+  contas_ag <- mov |>
+    dplyr::group_by(dplyr::across(dplyr::all_of(c(chave,"conta_contabil")))) |>
+    dplyr::summarise(saldo=sum(valor_assinado),.groups="drop")
+  larga <- contas_ag |>
+    tidyr::pivot_wider(names_from="conta_contabil",values_from="saldo",values_fill=0)
+  for(cc in CODIGOS) if(!cc %in% names(larga)) larga[[cc]] <- 0
+  t <- larga |>
+    dplyr::mutate(valor_empenhado=.data[["622130100"]]+.data[["622130200"]]+
+       .data[["622130300"]]+.data[["622130400"]]+.data[["622130500"]]+
+       .data[["622130600"]]+.data[["622130700"]],
+     valor_liquidado=.data[["622130300"]]+.data[["622130400"]]+.data[["622130700"]],
+     valor_pago=.data[["622130400"]]) |>
+    dplyr::mutate(
+     modalidade=substr(natureza_despesa,3,4),
+     elemento=substr(natureza_despesa,5,6),
+     subelemento=substr(natureza_despesa,7,8),
+     descricao_funcao=traduzir(funcao,"funcao"),
+     descricao_subfuncao=traduzir(subfuncao,"subfuncao"),
+     descricao_modalidade=traduzir(modalidade,"modalidade"),
+     descricao_elemento=traduzir(elemento,"elemento"),
+     descricao_subelemento=traduzir_sub(uf,natureza_despesa),
+     grupo_despesa="Investimentos (GND 4)",
+     orgao_responsavel=as.character(poder_orgao),
+     tipo_identificacao_orgao="Codigo agregado da MSC",
+     secretaria=NA_character_,orgao_nome=NA_character_,
+     programa_governo=NA_character_,acao_governo=NA_character_,
+     regiao_administrativa=NA_character_,fonte_recurso_detalhada=NA_character_) |>
+    dplyr::select(dplyr::all_of(ESQUEMA)) |>
+    dplyr::arrange(funcao,subfuncao,natureza_despesa,poder_orgao)
+  resultado[[i]] <- t
+ }
+ dplyr::bind_rows(resultado)
+}
+
+# 4. CE: O CSV PARCIAL DE CE NAO POSSUI CODIGOS MSC CONFIAVEIS.
+# Reproduzir a agregacao usada nos Scripts 11/18 sem preencher codigos.
+reconstruir_ce <- function() {
+ if(!file.exists(ARQ_CE)) stop("Falta CSV parcial oficial do CE: ",ARQ_CE,
+  "\nNao ha como reconstruir essa fonte a partir de seus nomes no Excel.")
+ ce <- readr::read_csv2(ARQ_CE,
+  col_types=readr::cols(.default=readr::col_character()),
+  locale=readr::locale(decimal_mark=".",grouping_mark=",",encoding="UTF-8"),
+  na=c("","NA"),show_col_types=FALSE)
+ obrig <- c("Ano","Mês","Secretaria","Órgão","Função","Subfunção",
+  "Programa de governo","Ação de governo","Região administrativa",
+  "Natureza da despesa","Fonte de recurso","Grupo financeiro",
+  "Orçamento empenhado","Orçamento liquidado","Orçamento pago")
+ if(length(setdiff(obrig,names(ce)))) stop("CSV CE com campos faltando: ",
+     paste(setdiff(obrig,names(ce)),collapse=", "))
+ ce <- ce |>
+  dplyr::filter(as.integer(.data[["Ano"]])==ANO,
+    toupper(trimws(.data[["Grupo financeiro"]]))=="INVESTIMENTOS")
+ if(!nrow(ce)) stop("CSV CE sem investimentos do exercicio 2021")
+ if(anyNA(as.integer(ce[["Mês"]])) ||
+    any(!as.integer(ce[["Mês"]]) %in% 1:12)) stop("CSV CE com mes invalido")
+ for(j in seq_along(VAL)) ce[[VAL[j]]] <-
+  valor_numerico(ce[[c("Orçamento empenhado","Orçamento liquidado",
+                       "Orçamento pago")[j]]],paste("CE",VAL[j]))
+ chave <- c("Secretaria","Órgão","Função","Subfunção","Programa de governo",
+            "Ação de governo","Região administrativa","Natureza da despesa",
+            "Fonte de recurso")
+ ag <- ce |>
+  dplyr::group_by(dplyr::across(dplyr::all_of(chave))) |>
+  dplyr::summarise(dplyr::across(dplyr::all_of(VAL),sum),.groups="drop")
+ ret <- data.frame(
+  ano=rep(ANO,nrow(ag)),uf="CE",codigo_uf="23",governo="Ceara",
+  orgao_responsavel=ag[["Órgão"]],
+  tipo_identificacao_orgao="Orgao informado no portal estadual",
+  poder_orgao=NA_character_,secretaria=ag[["Secretaria"]],
+  orgao_nome=ag[["Órgão"]],funcao=NA_character_,
+  descricao_funcao=ag[["Função"]],subfuncao=NA_character_,
+  descricao_subfuncao=ag[["Subfunção"]],
+  grupo_despesa="Investimentos (GND 4)",
+  natureza_despesa=NA_character_,modalidade=NA_character_,
+  descricao_modalidade=NA_character_,elemento=NA_character_,
+  descricao_elemento=ag[["Natureza da despesa"]],
+  subelemento=NA_character_,descricao_subelemento=NA_character_,
+  programa_governo=ag[["Programa de governo"]],
+  acao_governo=ag[["Ação de governo"]],
+  regiao_administrativa=ag[["Região administrativa"]],
+  fonte_recurso_detalhada=ag[["Fonte de recurso"]],
+  valor_empenhado=ag[[VAL[1]]],valor_liquidado=ag[[VAL[2]]],
+  valor_pago=ag[[VAL[3]]],stringsAsFactors=FALSE)
+ ret[,ESQUEMA,drop=FALSE]
+}
+
+# 5. ESCOLHER A ORIGEM: CACHE/COLETAR = pipeline do bruto;
+# PROCESSADO = emergencia/teste, requer CSV Script18 preexistente.
+if (MODO == "PROCESSADO") {
+ if (!file.exists(ARQ_INTERMEDIARIO)) stop("CSV Script18 nao encontrado: ",ARQ_INTERMEDIARIO)
+ base <- ler_csv(ARQ_INTERMEDIARIO)
+ if (!identical(names(base),ESQUEMA))
+  stop("CSV Script18 nao apresenta as 28 colunas na ordem da referencia")
+ for(v in VAL) base[[v]] <- valor_numerico(base[[v]],v)
+ for(cl in c("funcao","subfuncao","modalidade","elemento","subelemento"))
+  base[[cl]] <- normalizar_codigo(base[[cl]],if(cl=="subfuncao")3 else 2)
+ # No modo PROCESSADO tambem aplicar os tradutores da referencia,
+ # somente a descricoes vazias, sem sobrepor descricao original.
+ for(cl in c("funcao","subfuncao","modalidade","elemento")) {
+  dc <- paste0("descricao_",cl)
+  novo <- traduzir(base[[cl]],cl)
+  idx <- which(base$uf!="CE" & (is.na(base[[dc]]) | !nzchar(base[[dc]])) & !is.na(novo))
+  base[[dc]][idx] <- novo[idx]
+ }
+ novo <- traduzir_sub(base$uf,base$natureza_despesa)
+ idx <- which(base$uf!="CE" & (is.na(base$descricao_subelemento) |
+     !nzchar(base$descricao_subelemento)) & !is.na(novo))
+ base$descricao_subelemento[idx] <- novo[idx]
+} else {
+ demais <- reconstruir_estados()
+ ce <- reconstruir_ce()
+ base <- dplyr::bind_rows(demais,ce) |>
+   dplyr::arrange(uf)
+}
+
+# 6. TESTES: ano, 27 UFs, dimensoes, ausencia de NA financeiros, codigo GND4.
+if (!identical(names(base),ESQUEMA)) stop("O esquema final difere do Excel de referencia")
+if (nrow(base)!=12555L) stop("Referência tem 12.555 linhas, mas geramos ",nrow(base),
+  ". Verifique auditoria de caches/CE; NAO completar com linhas artificiais.")
+if (length(unique(base$uf))!=27L ||
+    !setequal(unique(base$uf),codigo_uf$uf)) stop("As 27 UFs nao estao representadas")
+if (anyNA(base$ano) || any(as.integer(base$ano)!=ANO)) stop("Ano invalido")
+if (sum(base$uf=="CE")!=6551L) stop("CE: esperadas 6.551 linhas do CSV parcial")
+if (anyDuplicated(base)) stop("Existem linhas integralmente duplicadas: auditar fonte")
+for(v in VAL) {
+ base[[v]] <- valor_numerico(base[[v]],v)
+ if (any(abs(base[[v]]-round(base[[v]],2))>0.00001))
+  stop("A base contem valores com mais de duas casas em ",v)
+ base[[v]] <- round(base[[v]],2)
+}
+for(cl in c("funcao","subfuncao","modalidade","elemento","subelemento"))
+ base[[cl]] <- as.character(base[[cl]])
+if (any(!is.na(base$natureza_despesa[base$uf!="CE"]) &
+        substr(base$natureza_despesa[base$uf!="CE"],1,2)!="44"))
+ stop("Natureza diferente de GND4 na MSC")
+if (any(base$uf=="CE" & !is.na(base$natureza_despesa)))
+ stop("CE recebeu indevidamente natureza MSC")
+
+resumir <- function(df,chaves) {
+ df |>
+  dplyr::group_by(dplyr::across(dplyr::all_of(chaves))) |>
+  dplyr::summarise(registros=dplyr::n(),
+     empenhado=sum(valor_empenhado),
+     liquidado=sum(valor_liquidado),pago=sum(valor_pago),.groups="drop") |>
+  dplyr::arrange(dplyr::across(dplyr::all_of(chaves)))
+}
+res_uf <- resumir(base,c("uf"))
+res_fun <- resumir(base,c("uf","funcao","descricao_funcao"))
+res_mod <- resumir(base,c("uf","modalidade","descricao_modalidade"))
+res_nat <- resumir(base[base$uf!="CE",,drop=FALSE],c("uf","natureza_despesa"))
+res_org <- resumir(base,c("uf","orgao_responsavel"))
+
+# 7. CONFERIR COM CONTROLES PUBLICAVEIS extraidos da planilha referencia.
+# A referencia serve para TESTAR, nao para fornecer os valores reconstruidos.
+conferir <- function(atual,tipo,chaves) {
+ ref <- ler_csv(file.path(DIR_REF,paste0("CONTROLE_REFERENCIA_",tipo,"_2021.csv")))
+ ref$registros <- as.integer(ref$registros)
+ for(v in c("empenhado","liquidado","pago"))
+  ref[[v]] <- valor_numerico(ref[[v]],paste("ref",tipo,v))
+ atual <- as.data.frame(atual)
+ for(ch in chaves) {ref[[ch]] <- as.character(ref[[ch]]);atual[[ch]] <- as.character(atual[[ch]])}
+ z <- dplyr::full_join(ref,atual,by=chaves,suffix=c("_ref","_gerado"),na_matches="na")
+ z$diferenca_registros <- z$registros_gerado-z$registros_ref
+ for(v in c("empenhado","liquidado","pago"))
+  z[[paste0("diferenca_",v)]] <- z[[paste0(v,"_gerado")]] - z[[paste0(v,"_ref")]]
+ z$conferido <- !is.na(z$diferenca_registros) & z$diferenca_registros==0L
+ for(v in c("empenhado","liquidado","pago"))
+  z$conferido <- z$conferido & !is.na(z[[paste0("diferenca_",v)]]) &
+                     abs(z[[paste0("diferenca_",v)]]) <= TOLERANCIA_CENTAVOS
+ z
+}
+comp_uf <- conferir(res_uf,"UF",c("uf"))
+comp_fun <- conferir(res_fun,"FUNCAO",c("uf","funcao","descricao_funcao"))
+comp_mod <- conferir(res_mod,"MODALIDADE",c("uf","modalidade","descricao_modalidade"))
+comp_nat <- conferir(res_nat,"NATUREZA",c("uf","natureza_despesa"))
+comp_org <- conferir(res_org,"ORGAO",c("uf","orgao_responsavel"))
+comp_list <- list(UF=comp_uf,FUNCAO=comp_fun,MODALIDADE=comp_mod,
+                  NATUREZA=comp_nat,ORGAO=comp_org)
+resultado <- data.frame(
+ controle=names(comp_list),
+ grupos=vapply(comp_list,nrow,integer(1)),
+ divergencias=vapply(comp_list,function(x)sum(!x$conferido),integer(1)),
+ stringsAsFactors=FALSE)
+
+# 8. Auditoria contabil e externa; nunca alterar registros em resposta ao RREO.
+alerta <- base |>
+ dplyr::mutate(linha_excel=dplyr::row_number()+1L,
+  neg_empenhado=valor_empenhado<0,neg_liquidado=valor_liquidado<0,
+  neg_pago=valor_pago<0,
+  liquidado_maior_empenhado=valor_liquidado>valor_empenhado+0.02,
+  pago_maior_liquidado=valor_pago>valor_liquidado+0.02) |>
+ dplyr::filter(neg_empenhado|neg_liquidado|neg_pago|
+               liquidado_maior_empenhado|pago_maior_liquidado)
+pendencias <- data.frame(uf=sort(unique(base$uf)),
+ registros=integer(length(unique(base$uf))),
+ subelementos_vazios=integer(length(unique(base$uf))),stringsAsFactors=FALSE)
+for(i in seq_len(nrow(pendencias))) {
+ x <- base[base$uf==pendencias$uf[i],,drop=FALSE]
+ pendencias$registros[i] <- nrow(x)
+ pendencias$subelementos_vazios[i] <- sum(is.na(x$descricao_subelemento) |
+                                         !nzchar(trimws(x$descricao_subelemento)))
+}
+controle_cache <- if(length(controle_meses)) dplyr::bind_rows(controle_meses) else
+ data.frame(status="PROCESSADO: caches nao revalidados")
+limites <- data.frame(uf=c("CE","RS","AP","AL","RN","AC","TODAS"),
+ observacao=c(
+  "CSV CE parcial; 6.551 linhas nao demonstram cobertura total do exercicio",
+  "MSC/CAGE/RREO ainda diferem em fases, competencia e possiveis restos a pagar",
+  "Divergencias de escopo com RREO nao certificadas",
+  "Empenhado e elemento 02 exigem auditoria de classificacao",
+  "Divergencias de escopo com RREO nao certificadas",
+  "Divergencias de escopo com RREO nao certificadas",
+  "27 UFs presentes nao significam 27 fontes integralmente validadas"),
+ stringsAsFactors=FALSE)
+rreo_path <- file.path(RAIZ,"03_Dados_Tratados",
+ "INVESTIMENTOS_ESTADUAIS_2021_SCRIPT15_CONCILIACAO_RREO.xlsx")
+confronto <- data.frame(mensagem="RREO Script15 nao encontrado; confronto externo nao executado")
+if(file.exists(rreo_path) && "Conciliacao_UF" %in% readxl::excel_sheets(rreo_path)) {
+ rreo <- as.data.frame(readxl::read_excel(rreo_path,sheet="Conciliacao_UF"))
+ if(all(c("uf","base_empenhado","base_liquidado","base_pago") %in% names(rreo))) {
+  confronto <- dplyr::left_join(res_uf,rreo,by="uf")
+  for(e in c("empenhado","liquidado","pago"))
+   confronto[[paste0("diferenca_msc_base15_",e)]] <-
+     confronto[[e]]-as.numeric(confronto[[paste0("base_",e)]])
+  confronto$validacao_externa <- "PENDENTE: escopo institucional e contabil nao certificado"
+ }
+}
+
+# Gravar auditoria ANTES de tentar publicar a planilha final.
+abas_aud <- list(Resumo_Testes=resultado,
+ Conferencia_UF=comp_uf,Conferencia_Funcao=comp_fun,
+ Conferencia_Modalidade=comp_mod,Conferencia_Natureza=comp_nat,
+ Conferencia_Orgao=comp_org,Cobertura_Cache=controle_cache,
+ Pendencias_por_UF=pendencias,Alertas_Contabeis=alerta,
+ Confronto_RREO=confronto,Ressalvas=limites)
+wb_aud <- openxlsx::createWorkbook()
+for(nm in names(abas_aud)) {
+ z <- as.data.frame(abas_aud[[nm]])
+ openxlsx::addWorksheet(wb_aud,nm)
+ openxlsx::writeData(wb_aud,nm,z,withFilter=nrow(z)>0)
+ openxlsx::freezePane(wb_aud,nm,firstRow=TRUE)
+ if(ncol(z)) openxlsx::setColWidths(wb_aud,nm,cols=seq_len(ncol(z)),widths=20)
+}
+openxlsx::saveWorkbook(wb_aud,ARQ_AUD,overwrite=TRUE)
+cat("\nAuditoria: ",ARQ_AUD,"\n",sep="")
+print(resultado,row.names=FALSE)
+if (EXIGIR_CONFERENCIA_REFERENCIA && any(resultado$divergencias>0L))
+ stop("DIVERGENCIA COM EXCEL DE REFERENCIA. O Excel final NAO foi gerado.",
+      "\nConsulte as abas de conferencia: ",ARQ_AUD,
+      "\nNao use ajustes manuais para forcá-lo a fechar.")
+
+# 9. REPRODUZIR EXATAMENTE AS CINCO ABAS DA REFERENCIA. VISUAL NEUTRO.
+metodo <- ler_csv(file.path(DIR_REF,"METODOLOGIA_REFERENCIA_2021.csv"))
+abas <- list(Investimentos_Detalhados=base,Resumo_UF=res_uf,
+             Resumo_Funcao=res_fun,Resumo_Modalidade=res_mod,
+             Metodologia=metodo)
+wb <- openxlsx::createWorkbook()
+estilo_numerico <- openxlsx::createStyle(numFmt="#,##0.00")
+for(nm in names(abas)) {
+ z <- as.data.frame(abas[[nm]],stringsAsFactors=FALSE)
+ openxlsx::addWorksheet(wb,nm)
+ openxlsx::writeData(wb,nm,z,withFilter=nrow(z)>0,keepNA=FALSE)
+ openxlsx::freezePane(wb,nm,firstRow=TRUE)
+ if(ncol(z)) openxlsx::setColWidths(wb,nm,cols=seq_len(ncol(z)),widths=20)
+ cols <- which(names(z) %in% c(VAL,"empenhado","liquidado","pago"))
+ if(nrow(z) && length(cols))
+  openxlsx::addStyle(wb,nm,estilo_numerico,rows=2:(nrow(z)+1L),
+                     cols=cols,gridExpand=TRUE,stack=TRUE)
+}
+# Nao usar cabecalhos azuis, fontes vermelhas ou formatos de negativos vermelhos.
+openxlsx::saveWorkbook(wb,ARQ_FINAL,overwrite=TRUE)
+readr::write_csv(base,ARQ_CSV,na="")
+saveRDS(base,ARQ_RDS,compress="gzip")
+cat("\nPIPELINE CONCLUIDO COM RESSALVAS METODOLOGICAS.\n",
+    "Excel: ",ARQ_FINAL,"\n",
+    "Auditoria: ",ARQ_AUD,"\n",
+    "CSV: ",ARQ_CSV,"\n",
+    "RDS: ",ARQ_RDS,"\n",
+    "Linhas: ",nrow(base)," | UFs: ",length(unique(base$uf)),
+    " | CE: ",sum(base$uf=="CE"),"\n",sep="")
